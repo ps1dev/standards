@@ -2,7 +2,7 @@
 
 PCDRV lets a program running on a PlayStation 1 reach files and services on a host machine: an emulator, or a monitor driving a console over a link. The program executes `break` instructions; the host traps them, does the work, writes the results into the program's registers and memory, and resumes the program after the `break`. On a console with nothing serving the calls, a `break` is an ordinary exception handled by the BIOS.
 
-This document describes the calls, how the host interprets the names a program passes, the names that do not refer to files (network streams, and the program's command-line arguments), and how a program finds out whether a host is there.
+This document describes the calls, how the host interprets the names a program passes, the names that do not refer to files (network streams, the program's command-line arguments, and information about the host), and how a program finds out whether a host or a debugger is there.
 
 Hosts implementing it today: [PCSX-Redux](https://github.com/pcsx-redux/pcsx-redux) and [psxmon](https://github.com/pcsx-redux/psxmon). The guest-side wrappers are in nugget's [common/kernel/pcdrv.h](https://github.com/pcsx-redux/nugget/blob/main/common/kernel/pcdrv.h).
 
@@ -67,18 +67,48 @@ The name is exactly `args://`. Anything after the `://` is reserved.
 
 A program that cannot fit all of the arguments in the space it has must behave as if the open had failed.
 
-## Detecting a host
+## Detecting a host or a debugger
 
-A `break` with no host behind it goes to the BIOS. The BIOS first delivers event class `F0000010h`, spec `1000h`, then calls `SystemError` (A(40h)). A program can catch that event to find out whether a host answers:
+Any library can find out whether something services `break` instructions, a PCDRV host or a debugger, without risking a crash, and without depending on startup code. It needs the BIOS kernel to be running.
 
-1. Open an event on class `F0000010h`, spec `1000h`, in callback mode (`1000h`), and enable it.
+A `break` that nothing services goes to the BIOS, which delivers event class `F0000010h`, spec `1000h`, before calling `SystemError` (A(40h)). A callback on that event is the lowest-priority break handler: it only runs when nothing else took the `break`.
+
+1. Open an event with OpenEvent (B(08h)) on class `F0000010h`, spec `1000h`, mode `1000h` (call a function), and enable it with EnableEvent (B(0Ch)).
 2. Call PCinit.
-3. If the callback runs, nothing served the `break`. The callback records that, moves the saved program counter of the interrupted thread past the `break`, and resumes it with ReturnFromException (B(17h)), so `SystemError` is never reached.
-4. Close the event.
+3. If the callback runs, it sets a flag, adds 4 to the interrupted thread's saved program counter so it resumes after the `break`, and calls ReturnFromException (B(17h)), so `SystemError` is never reached. The saved program counter is the word at offset `88h` of the current thread control block; the word at `108h` points to the process control block, whose first word points to that thread control block.
+4. Close the event with CloseEvent (B(09h)).
 
-There is no host if the callback ran, or if PCinit set `v0` to anything but 0: a monitor running without file service answers every call with a failure.
+If the callback ran, nothing serviced the `break`. If it did not, check PCinit's `v0`: 0 means a PCDRV host answered; anything else means something took the `break` without serving files, such as a monitor running without file service or a debugger stopping on it.
 
-A program's startup code does this before `main`, reads `args://` if a host answered, and passes the arguments to `main`. Without a host, or when `args://` fails, it passes `argc` 1 with the program's built-in name as `argv[0]`.
+A program's startup code can do this before `main`, read `args://` if a host answered, and pass the arguments to `main`. Without a host, or when `args://` fails, it passes `argc` 1 with the program's built-in name as `argv[0]`.
+
+## Host information
+
+Opening **`about://`** with PCopen, read-only, describes the host, so one open tells a program everything the host serves. A host that predates this name fails the open; the program then falls back to trying the names it needs.
+
+The handle reads like `args://`: a read-only file, read to 0 at the end, PClseek works, PCwrite fails, every open starts at the beginning. Its contents are ASCII lines, each ending with a line feed, of the form `key=value`. A key is made of lowercase letters, digits and `-`, and appears at most once. A reader ignores keys it does not know and lines it cannot parse.
+
+| Key | Value |
+|-----|-------|
+| `host` | Name of the host program, for example `pcsx-redux` or `psxmon`. Always present. |
+| `version` | Version of the host program, in the host's own format. Always present. |
+| `files` | `1` if file names are served, `0` if not. |
+| `schemes` | The schemes the host would open right now, separated by spaces, without `://`. `args` is only listed while the host has arguments to give, and `tcp` only while networking is on. `about` is always listed. |
+| `probe` | The `probe:` names the host would open right now, separated by spaces, for example `net`. |
+
+For example:
+
+```
+host=pcsx-redux
+version=1.0.0
+files=1
+schemes=about args
+probe=
+```
+
+The list describes the moment of the read: a host may change it while the program runs, for example when networking is turned on.
+
+The name is exactly `about://`. Anything after the `://` is reserved.
 
 ## Hosts
 
