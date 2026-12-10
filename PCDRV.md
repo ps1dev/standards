@@ -69,12 +69,12 @@ A program that cannot fit all of the arguments in the space it has must behave a
 
 ## Detecting a host or a debugger
 
-Any library can find out whether something services `break` instructions, a PCDRV host or a debugger, without risking a crash, and without depending on startup code. It needs the BIOS kernel to be running.
+Any library can find out whether something services `break` instructions, a PCDRV host or a debugger, without risking a crash, and without depending on startup code. It needs the BIOS kernel to be running. Since PCinit may close every open handle, it runs before anything opens a PCDRV handle, normally once at startup; a library that comes later reuses that answer.
 
 A `break` that nothing services goes to the BIOS, which delivers event class `F0000010h`, spec `1000h`, before calling `SystemError` (A(40h)). A callback on that event is the lowest-priority break handler: it only runs when nothing else took the `break`.
 
 1. Open an event with OpenEvent (B(08h)) on class `F0000010h`, spec `1000h`, mode `1000h` (call a function), and enable it with EnableEvent (B(0Ch)). OpenEvent returns `FFFFFFFFh` when the event table is full; the program then stops here and treats the host as absent, since without the callback a `break` that nothing services ends in `SystemError`.
-2. Call PCinit.
+2. Set `v0` to -1, then call PCinit, so that a `break` resumed by a debugger that leaves the registers alone does not read as a host's 0.
 3. If the callback runs, it sets a flag, adds 4 to the interrupted thread's saved program counter so it resumes after the `break`, and calls ReturnFromException (B(17h)), so `SystemError` is never reached. The saved program counter is the word at offset `88h` of the current thread control block; the word at `108h` points to the process control block, whose first word points to that thread control block.
 4. Close the event with CloseEvent (B(09h)).
 
@@ -106,7 +106,7 @@ schemes=about args
 probe=
 ```
 
-The list describes the moment of the read: a host may change it while the program runs, for example when networking is turned on.
+The contents are fixed when the handle is opened and describe that moment: a host may change what it serves while the program runs, for example when networking is turned on, and a program that wants to know opens `about://` again.
 
 The name is exactly `about://`. Anything after the `://` is reserved.
 
