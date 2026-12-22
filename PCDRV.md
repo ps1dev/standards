@@ -73,12 +73,12 @@ Any library can find out whether something services `break` instructions, a PCDR
 
 A `break` that nothing services goes to the BIOS, which delivers event class `F0000010h`, spec `1000h`, before calling `SystemError` (A(40h)). A callback on that event is the lowest-priority break handler: it only runs when nothing else took the `break`.
 
-1. Open an event with OpenEvent (B(08h)) on class `F0000010h`, spec `1000h`, mode `1000h` (call a function), and enable it with EnableEvent (B(0Ch)). OpenEvent returns `FFFFFFFFh` when the event table is full; the program then stops here and treats the host as absent, since without the callback a `break` that nothing services ends in `SystemError`.
+1. Open an event with OpenEvent (B(08h)) on class `F0000010h`, spec `1000h`, mode `1000h` (call a function), and enable it with EnableEvent (B(0Ch)). Do both in a critical section when an interrupt handler may open events too, and leave interrupts as they were afterwards. OpenEvent returns `FFFFFFFFh` when the event table is full; the program then stops here and treats the host as absent, since without the callback a `break` that nothing services ends in `SystemError`.
 2. Set `v0` to -1, then call PCinit, so that a `break` resumed by a debugger that leaves the registers alone does not read as a host's 0.
 3. If the callback runs, it sets a flag, adds 4 to the interrupted thread's saved program counter so it resumes after the `break`, and calls ReturnFromException (B(17h)), so `SystemError` is never reached. The saved program counter is the word at offset `88h` of the current thread control block; the word at `108h` points to the process control block, whose first word points to that thread control block.
-4. Close the event with CloseEvent (B(09h)).
+4. Keep PCinit's `v0`, then close the event with CloseEvent (B(09h)), which overwrites the register.
 
-If the callback ran, nothing serviced the `break`. If it did not, check PCinit's `v0`: 0 means a PCDRV host answered; anything else means something took the `break` without serving files, such as a monitor running without file service or a debugger stopping on it.
+If the callback ran, nothing serviced the `break`. If it did not, check the kept `v0`: 0 means a PCDRV host answered; anything else means something took the `break` without serving files, such as a monitor running without file service or a debugger stopping on it.
 
 A program's startup code can do this before `main`, read `args://` if a host answered, and pass the arguments to `main`. Without a host, or when `args://` fails, it passes `argc` 1 with the program's built-in name as `argv[0]`.
 
